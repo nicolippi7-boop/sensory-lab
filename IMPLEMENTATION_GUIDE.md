@@ -41,7 +41,7 @@ The system implements data isolation at **three critical levels**:
 ### Authentication Flow
 
 ```
-1. User Login/Register
+1. User login
    ↓
 2. Supabase Auth validates credentials
    ↓
@@ -60,13 +60,13 @@ The system implements data isolation at **three critical levels**:
 
 ### User ID Assignment
 - **Source**: Supabase Auth generates unique UUID for each user
-- **Storage**: Session Context stores userId in React state and localStorage
+- **Storage**: Supabase Auth persists and refreshes the session; Session Context mirrors it in React state
 - **Validation**: Every query validates userId matches authenticated user
 
 ### Test Isolation
 ```typescript
 // CORRECT: Filtered by userId
-const tests = await fetchUserTests(userId);
+const tests = await fetchUserTests(userId, role);
 
 // WRONG: Never do this - would require RLS to catch error
 const { data } = await supabase.from('sensory_tests').select('*');
@@ -90,6 +90,19 @@ const { data } = await supabase.from('sensory_tests').select('*');
 // - Judge can view their own submissions
 // - No cross-user leakage possible
 ```
+
+The SQL schema uses unquoted mixed-case column names, which PostgreSQL stores in lowercase. The data service maps those database column names to the TypeScript camel-case fields. Test responses are stored in the `judge_results.responses` JSONB column; submission timestamps are set by server-side RPCs.
+
+### Roles, assignments, and invitations
+
+- `organizer` users own tests and can open the management dashboard; each test has one owner.
+- `panelist` users can read only tests with a non-revoked row in `test_assignments`.
+- `test_invites` stores SHA-256 token hashes. A panelist must authenticate before redeeming a link.
+- `test_assignment_sequences` and `test_assignment_samples` persist the balanced sample order; the browser is not authoritative for assignment or sample order.
+- `judge_results.assignment_id` is unique, and results are submitted through an idempotent server-side RPC.
+- The correct sample code is stored in `test_private_config`, which panelists cannot read.
+- Authentication/session state and assignments come from Supabase; browser storage is only a recoverable, unsubmitted response draft.
+- Assignment, start, completion, and submission timestamps use PostgreSQL `now()` (UTC-aware `timestamptz` on assignment rows). TDS/Time-Intensity event offsets are still measured in the browser; they are not suitable as a tamper-resistant timing record.
 
 ### Concurrent User Scenario
 
@@ -147,7 +160,47 @@ The following packages are already included:
    - `user_profiles` (user profiles)
    - `session_logs` (security audit)
 
-### Step 4: Configure Environment Variables
+### Step 4: Prepare the Panel Leader and apply database migrations
+
+If this is a fresh Supabase project, create the initial Panel Leader Auth user in **Authentication > Users** before applying the managed-account migration. The account must exist before the provisioning trigger is installed.
+
+Then run `supabase/migrations/20261222161500_panelist_assignments.sql` in the SQL Editor. It creates the profile for existing Auth users. Promote the Panel Leader, replacing the email with the intended account:
+
+```sql
+UPDATE public.user_profiles
+SET role = 'organizer'
+WHERE id = (
+  SELECT id FROM auth.users
+  WHERE lower(email) = lower('leader@example.com')
+);
+```
+
+After promotion, apply these migrations in order:
+
+1. `supabase/migrations/20261222193000_managed_panelist_accounts.sql`
+2. `supabase/migrations/20261222200000_panelist_provisioning_requests.sql`
+3. `supabase/migrations/20261223001500_panelist_admin_actions.sql`
+4. `supabase/migrations/20261223003000_panelist_result_identity.sql`
+
+If the first three migrations were already applied, apply only the new result-identity migration; do not rerun earlier migrations. The existing Panel Leader account remains able to sign in with its email. New panelist accounts are created only through the organizer-protected Edge Function. The database trigger validates and consumes a private, one-time provisioning request created server-side; the request table is inaccessible to browser roles. Also disable public email signup under **Authentication > Sign In / Providers > Email** in the Supabase Dashboard.
+
+Deploy the server-side account manager from the repository root:
+
+```bash
+supabase functions deploy manage-panelists
+```
+
+The function uses Supabase's server-side `SUPABASE_SERVICE_ROLE_KEY`; never add that key to the Vite environment or browser code. Deploy it again after updating the app so the Panel Leader can permanently delete a panelist account. Panelists sign in with their generated username (for example `maria.rossi`) and the password supplied by the Panel Leader. Duplicate names receive a numeric suffix. Each row has a unique, database-constrained request ID so a retry after a reload or lost response returns the existing username without changing its password. The browser keeps only opaque retry IDs in `sessionStorage`; passwords and assignments remain server-side. Passwords are never stored in the application database, and forgotten passwords must be reset by the Panel Leader.
+
+The Panel Leader can revoke an individual test assignment; this removes the panelist's access but preserves any submitted response. Permanently deleting a panelist account removes their assignments and submitted responses via the database foreign-key cascades. Export results before deletion if they need to be retained.
+
+Run `supabase/tests/panelist_assignment_order.sql` against a disposable database after the migrations to check assignment idempotence and balanced sample positions.
+Run `supabase/tests/panelist_username_uniqueness.sql` in a disposable database containing at least two profiles to verify username and provisioning-request uniqueness; it rolls back its changes.
+Run `supabase/tests/panelist_provisioning_idempotency.sql` in a disposable database with an organizer profile to verify trusted reservation retries and collision resolution; it rolls back its changes.
+Run `supabase/tests/panelist_assignment_revocation.sql` in a disposable database with an organizer and panelist profile, after the admin-actions migration, to verify repeated revocation is safe and submitted responses remain intact; it rolls back its changes.
+Run `supabase/tests/panelist_result_identity.sql` in a disposable database with organizer and named panelist profiles, after the result-identity migration, to verify submitted results use the database profile name rather than a browser-supplied name; it rolls back its changes.
+
+### Step 5: Configure Environment Variables
 
 1. Create `.env.local` file in project root (DO NOT commit to git):
 ```
@@ -158,7 +211,7 @@ VITE_GOOGLE_GENERATIVE_AI_KEY=your-gemini-key-here
 
 2. Restart dev server for changes to take effect
 
-### Step 5: Integrate with App
+### Step 6: Integrate with App
 
 The main App.tsx needs to be updated to use SessionProvider:
 
@@ -211,7 +264,8 @@ const tests = await fetchUserTests(userId);
 ```
 src/
 ├── components/
-│   ├── AuthPage.tsx                 # Login/Register UI
+│   ├── AuthPage.tsx                 # Username/email login UI
+│   ├── PanelistManager.tsx          # Organizer account management
 │   ├── ProtectedRoute.tsx          # Authentication gating
 │   ├── AdminDashboard.tsx          # Updated to use isolated queries
 │   ├── TestRunner.tsx              # Updated to use userId
@@ -230,6 +284,8 @@ src/
 └── index.tsx
 
 database-schema.sql                  # Database setup script
+supabase/migrations/                 # Assignment and managed-account migrations
+supabase/functions/manage-panelists/ # Server-side user provisioning and password reset
 .env.local                          # Environment variables (NOT in git)
 .env.local.example                  # Example env file (for reference)
 IMPLEMENTATION_GUIDE.md             # This file
@@ -249,7 +305,6 @@ const {
   user,              // Current authenticated user
   session,           // Session token & expiry
   login,             // Login function
-  register,          // Register function
   logout,            // Logout function
   isAuthenticated    // Check if authenticated
 } = useSession();
@@ -265,8 +320,7 @@ const userId = useUserId();
 **File**: `src/services/authService.ts`
 
 Handles:
-- User registration with secure password hashing
-- Login with credential validation
+- Login with a panelist username or organizer email
 - Session token generation and storage
 - Token refresh and expiry validation
 - Secure session cleanup on logout
@@ -309,11 +363,11 @@ validateUserId(userId);  // Throws error if userId is null
 
 **File**: `src/components/AuthPage.tsx`
 
-Provides login and registration UI
+Provides login UI
 - Form validation
 - Error handling
 - Loading states
-- Toggles between login/register modes
+- Public registration is not exposed
 
 ### 5. Protected Route (Access control)
 
@@ -400,38 +454,34 @@ SELECT tablename, policyname, qual FROM pg_policies;
 
 ## Testing Data Isolation
 
-### Scenario 1: Verify User Cannot See Other User's Tests
+### Scenario 1: Verify Role-Based Test Access
 
 ```typescript
-// User A logs in and creates a test
-const userA_tests = await fetchUserTests(userA_id);
-// Result: [{ id: 'test-1', userId: 'userA', ... }]
+// Organizer A sees tests they own
+const ownerTests = await fetchUserTests(organizerA_id, 'organizer');
 
-// User B logs in separately
-const userB_tests = await fetchUserTests(userB_id);
-// Result: []  ← Empty! User B cannot see User A's test
+// Panelist B sees only tests with their own active assignment
+const assignedTests = await fetchUserTests(panelistB_id, 'panelist');
 
-// Attempt direct access to User A's test
-const direct_access = await fetchUserTest('test-1', userB_id);
-// Result: null  ← Returns null due to userId validation
+// Direct table/view access remains subject to database RLS
 ```
 
 ### Scenario 2: Verify Results Cannot Cross Users
 
 ```typescript
-// User A submits result to their own test
+// A panelist submits only through a persisted assignment
 const result_a = await submitTestResult(
-  { testId: 'test-1', judgeName: 'John', ... },
+  { testId: 'test-1', assignmentId: 'assignment-1', judgeName: 'John', ... },
   userA_id
 );
-// Stored with userId: userA_id, testUserId: userA_id
+// Stored with the assignment owner and a server-side submittedAt timestamp
 
-// User B tries to fetch results from User A's test
-const results = await fetchTestResults('test-1', userB_id);
-// Result: []  ← Empty! RLS prevents access
+// An unrelated organizer cannot fetch another owner's results
+await fetchTestResults('test-1', unrelatedOrganizerId);
+// The service rejects the request; database RLS also denies the rows
 
-// User A fetches results
-const results_a = await fetchTestResults('test-1', userA_id);
+// The test-owning organizer fetches results
+const results_a = await fetchTestResults('test-1', organizerA_id);
 // Result: [{ id: 'result-1', userId: userA_id, ... }]  ← Visible to owner
 ```
 
@@ -439,8 +489,8 @@ const results_a = await fetchTestResults('test-1', userA_id);
 
 ```typescript
 // User A and User B logged in simultaneously
-User A: navigates to /admin-dashboard
-User B: navigates to /judge-login
+User A (organizer): opens the management dashboard
+User B (panelist): sees only tests assigned to their authenticated account
 
 // Each gets isolated session context
 User A: userId = 'uuid-A'
@@ -478,6 +528,21 @@ SELECT * FROM sensory_tests WHERE userId = auth.uid();
 ---
 
 ## Troubleshooting
+
+### Problem: "Impossibile caricare il ruolo utente"
+
+The browser now displays the Supabase error category instead of hiding it behind a generic message. First verify that the browser is connected to the same Supabase project where the SQL was run; do not share the anon key or access token.
+
+In Supabase SQL Editor, check that the signed-in account has a profile and an accepted role:
+
+```sql
+SELECT u.id, p.role
+FROM auth.users u
+LEFT JOIN public.user_profiles p ON p.id = u.id
+WHERE lower(u.email) = lower('account@example.com');
+```
+
+The role must be `panelist` or `organizer`. If the profile is missing or still has role `judge`, review and apply the panelist assignment migration. If the browser reports an RLS denial, verify `user_profiles` has a `SELECT` grant for `authenticated` and a policy limited to `id = auth.uid()`; do not disable RLS.
 
 ### Problem: "User context required: userId is missing"
 
@@ -520,31 +585,15 @@ WHERE tablename = 'sensory_tests';
 3. Restart dev server (`npm run dev`)
 4. Restart app in browser
 
-### Problem: Tokens expiring too quickly
+### Problem: Session not being restored across page reload
 
-**Cause**: Token expiry buffer too aggressive
-
-**Solution**: In `authService.ts`, adjust:
-```typescript
-// Change this value (currently 5 minutes buffer)
-const TOKEN_EXPIRY_BUFFER = 5 * 60 * 1000;
-```
-
-### Problem: Session not persisting across page reload
-
-**Cause**: Session storage not working
+**Cause**: Supabase Auth could not restore its persisted session
 
 **Solution**:
 1. Check browser localStorage is not disabled
 2. Verify .env.local variables are set
 3. Check browser console for errors
 4. Clear localStorage and retry login
-
-```javascript
-// In browser console
-localStorage.getItem('sensory_auth_session')
-// Should return valid JSON, not null
-```
 
 ---
 

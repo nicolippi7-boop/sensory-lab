@@ -2,36 +2,52 @@ import React, { useState } from 'react';
 import { TestType } from '../types';
 import type { SensoryTest, Product, Attribute, TestConfig, JudgeResult } from '../types';
 import { useUserId } from '../contexts/SessionContext';
-import { deleteTestResults } from '../services/isolatedDataService';
 import { suggestAttributes, analyzeResults } from '../services/geminiService';
 import { 
   Plus, BarChart2, Wand2, Loader2, ArrowLeft, StopCircle, Download, 
   Pencil, Trash2, Save, QrCode, X, Copy, Check, Wifi, Layers, Activity, 
-  Target, Anchor, Shuffle, RefreshCw, ArrowUp, ArrowDown, Edit3
+  Target, Anchor, Shuffle, RefreshCw, ArrowUp, ArrowDown, Edit3, Users
 } from 'lucide-react';
 import { Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import * as XLSX from 'xlsx';
+import { PanelistManager } from './PanelistManager';
+import type { PanelistInput, PanelistProfile, PanelistProvisionResult } from '../services/isolatedDataService';
 
 interface AdminDashboardProps {
   tests: SensoryTest[];
   results: JudgeResult[];
-  onCreateTest: (test: SensoryTest) => void;
-  onUpdateTest: (test: SensoryTest) => void;
-  onDeleteTest: (testId: string) => void;
+  onCreateTest: (test: SensoryTest) => Promise<void>;
+  onUpdateTest: (test: SensoryTest) => Promise<void>;
+  onDeleteTest: (testId: string) => Promise<void>;
   onNavigate: () => void;
-  peerId?: string;
+  onLogout: () => Promise<void>;
+  onCreateInvite: (testId: string) => Promise<string>;
+  onAssignPanelist: (testId: string, username: string) => Promise<void>;
+  onResetResults: (testId: string) => Promise<void>;
+  onLoadPanelists: () => Promise<PanelistProfile[]>;
+  onCreatePanelists: (panelists: PanelistInput[]) => Promise<PanelistProvisionResult[]>;
+  onResetPanelistPassword: (username: string, password: string) => Promise<void>;
+  onRevokePanelistAssignment: (assignmentId: string) => Promise<void>;
+  onDeletePanelist: (username: string) => Promise<void>;
 }
 
 const generateId = () => Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ 
-  tests, results, onCreateTest, onUpdateTest, onDeleteTest, onNavigate, peerId 
+  tests, results, onCreateTest, onUpdateTest, onDeleteTest, onNavigate, onLogout, onCreateInvite, onAssignPanelist, onResetResults,
+  onLoadPanelists, onCreatePanelists, onResetPanelistPassword, onRevokePanelistAssignment, onDeletePanelist
 }) => {
   const userId = useUserId();
-  const [view, setView] = useState<'LIST' | 'CREATE' | 'DETAIL'>('LIST');
+  const [view, setView] = useState<'LIST' | 'CREATE' | 'DETAIL' | 'PANELISTS'>('LIST');
   const [selectedTest, setSelectedTest] = useState<SensoryTest | null>(null);
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [inviteTest, setInviteTest] = useState<SensoryTest | null>(null);
+  const [inviteLink, setInviteLink] = useState('');
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [panelistUsername, setPanelistUsername] = useState('');
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [savingTest, setSavingTest] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [newTestName, setNewTestName] = useState('');
@@ -67,17 +83,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [aiAnalysis, setAiAnalysis] = useState<string | null>(null);
   const [productDescForAi, setProductDescForAi] = useState('');
 
-  const baseUrl = typeof window !== 'undefined' ? window.location.href.split('?')[0] : '';
-  const inviteLink = peerId ? `${baseUrl}?mode=judge&host=${peerId}` : `${baseUrl}?mode=judge`;
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(inviteLink)}`;
-
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(inviteLink);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopyLink = async () => {
+    if (!inviteLink) return;
+    try {
+      await navigator.clipboard.writeText(inviteLink);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (error) {
+      console.error('Clipboard copy failed:', error);
+      setInviteError('Impossibile copiare il link. Selezionalo e copialo manualmente.');
+    }
   };
 
-  const handleSave = () => {
+  const handleGenerateInvite = async () => {
+    if (!inviteTest) return;
+    setInviteLoading(true);
+    setInviteError(null);
+    try {
+      setInviteLink(await onCreateInvite(inviteTest.id));
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : 'Impossibile creare il link di invito.');
+    } finally {
+      setInviteLoading(false);
+    }
+  };
+
+  const handleAssignPanelist = async () => {
+    if (!inviteTest || !panelistUsername.trim()) return;
+    setInviteLoading(true);
+    setInviteError(null);
+    try {
+      await onAssignPanelist(inviteTest.id, panelistUsername);
+      setPanelistUsername('');
+      setInviteError('Assegnazione completata.');
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : 'Impossibile assegnare il test.');
+    } finally {
+      setInviteLoading(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!userId) {
+      alert("Sessione non valida. Effettua di nuovo l'accesso.");
+      return;
+    }
     if (!newTestName.trim()) {
       alert("Inserisci un nome per il test.");
       return;
@@ -86,34 +136,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       alert("Aggiungi almeno un prodotto.");
       return;
     }
+    if (products.some(product => !product.id.trim() || !product.name.trim() || !product.code.trim())
+      || new Set(products.map(product => product.code.trim().toLowerCase())).size !== products.length
+      || new Set(products.map(product => product.id.trim())).size !== products.length) {
+      alert('Ogni campione deve avere nome e codice univoci.');
+      return;
+    }
+    if (newTestType === TestType.TRIANGLE || newTestType === TestType.PAIRED_COMPARISON) {
+      if (!correctAnswerCode.trim() || !products.some(product => product.code.trim() === correctAnswerCode.trim())) {
+        alert('Inserisci la risposta corretta usando il codice di un campione.');
+        return;
+      }
+    }
     
+    const normalizedProducts = products.map(product => ({
+      ...product,
+      name: product.name.trim(),
+      code: product.code.trim()
+    }));
     const testConfig: TestConfig = {
       instructions: getDefaultInstructions(newTestType),
-      products,
+      products: normalizedProducts,
       attributes,
       durationSeconds: (newTestType === TestType.TDS || newTestType === TestType.TIME_INTENSITY) ? 60 : undefined,
       randomizePresentation: randomize,
-      correctOddSampleCode: (newTestType === TestType.TRIANGLE || newTestType === TestType.PAIRED_COMPARISON) ? correctAnswerCode : undefined
+      correctOddSampleCode: (newTestType === TestType.TRIANGLE || newTestType === TestType.PAIRED_COMPARISON) ? correctAnswerCode.trim() : undefined
     };
 
     const testData: SensoryTest = {
       id: editingId || generateId(),
+      userId,
       name: newTestName.trim(),
       type: newTestType,
       createdAt: editingId ? (tests.find(t => t.id === editingId)?.createdAt || new Date().toISOString()) : new Date().toISOString(),
-      status: 'active',
+      status: editingId ? tests.find(test => test.id === editingId)?.status || 'active' : 'active',
       config: testConfig
     };
 
-    if (editingId) {
-      onUpdateTest(testData);
-      alert('Test aggiornato con successo!');
-    } else {
-      onCreateTest(testData);
+    setSavingTest(true);
+    try {
+      if (editingId) {
+        await onUpdateTest(testData);
+        alert('Test aggiornato con successo!');
+      } else {
+        await onCreateTest(testData);
+      }
+      resetForm();
+      setView('LIST');
+    } catch (error) {
+      alert(`Errore salvataggio test: ${error instanceof Error ? error.message : 'errore inatteso'}`);
+    } finally {
+      setSavingTest(false);
     }
-
-    resetForm();
-    setView('LIST');
   };
 
   const resetForm = () => {
@@ -267,13 +341,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     
     if(window.confirm(`⚠️ SEI SICURO? Vuoi cancellare tutte le ${count} risposte per "${test.name}"? Il test rimarrà configurato, ma perderai tutti i dati degli assaggiatori.`)) {
       try {
-        // Use isolated service to delete results (ensures user owns the test)
-        if (userId) {
-          await deleteTestResults(test.id, userId);
-        }
-        
+        await onResetResults(test.id);
         alert("✅ Risultati azzerati con successo.");
-        onUpdateTest({...test});
       } catch (err: any) {
         console.error('Errore cancellazione risultati:', err);
         alert("Errore durante la cancellazione: " + err.message);
@@ -713,13 +782,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const newTest: SensoryTest = {
       ...JSON.parse(JSON.stringify(test)),
       id: generateId(),
+      userId: test.userId,
       name: `${test.name} (copy)`,
       createdAt: new Date().toISOString(),
       status: test.status || 'active'
     };
     
-    onCreateTest(newTest);
-    alert('Test duplicato con successo!');
+    void onCreateTest(newTest)
+      .then(() => alert('Test duplicato con successo!'))
+      .catch(error => alert(`Errore duplicazione: ${error instanceof Error ? error.message : 'errore inatteso'}`));
   };
 
   const handleEditClick = (test: SensoryTest) => {
@@ -743,18 +814,61 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button onClick={() => setShowInviteModal(false)} className="absolute top-4 right-4 text-slate-400"> <X size={24} /> </button>
                 <div className="text-center">
                     <div className="w-20 h-20 bg-indigo-100 rounded-3xl flex items-center justify-center text-indigo-600 mx-auto mb-6"> <QrCode size={48} /> </div>
-                    <h3 className="text-2xl font-black mb-4">Invita Panelisti</h3>
-                    <img src={qrUrl} alt="QR" className="mx-auto w-56 h-56 mb-8 border-4 border-slate-50 rounded-[32px] p-2" />
-                    <div className="flex items-center gap-2 p-4 bg-slate-50 rounded-2xl border border-slate-200 mb-4">
-                        <p className="text-xs truncate flex-1 text-left font-mono font-bold text-slate-500">{inviteLink}</p>
-                        <button onClick={handleCopyLink} className="text-indigo-600 p-2 hover:bg-indigo-50 rounded-xl transition-colors"> {copied ? <Check size={20} /> : <Copy size={20} />} </button>
+                    <h3 className="text-2xl font-black mb-2">Invita Panelisti</h3>
+                    <p className="text-sm text-slate-500 mb-6">{inviteTest?.name}</p>
+                    <div className="flex gap-2 mb-4">
+                      <input
+                        type="text"
+                        value={panelistUsername}
+                        onChange={event => setPanelistUsername(event.target.value)}
+                        placeholder="Username del panelista"
+                        autoCapitalize="none"
+                        className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-3 text-sm"
+                      />
+                      <button
+                        onClick={() => void handleAssignPanelist()}
+                        disabled={!panelistUsername.trim() || inviteLoading}
+                        className="rounded-xl bg-slate-800 px-4 py-3 text-sm font-bold text-white disabled:opacity-40"
+                      >
+                        Assegna
+                      </button>
                     </div>
+                    <div className="mb-4 text-xs text-slate-400">Oppure crea un link condivisibile, valido per un massimo di 500 riscatti.</div>
+                    <button
+                      onClick={() => void handleGenerateInvite()}
+                      disabled={inviteLoading}
+                      className="w-full rounded-xl bg-indigo-600 px-4 py-3 font-bold text-white disabled:opacity-40"
+                    >
+                      {inviteLoading ? 'Creazione...' : inviteLink ? 'Crea nuovo link' : 'Crea link di invito'}
+                    </button>
+                    {inviteLink && (
+                      <div className="flex items-center gap-2 p-4 bg-slate-50 rounded-2xl border border-slate-200 mt-4">
+                        <p className="text-xs break-all flex-1 text-left font-mono font-bold text-slate-500">{inviteLink}</p>
+                        <button onClick={() => void handleCopyLink()} className="text-indigo-600 p-2 hover:bg-indigo-50 rounded-xl transition-colors" aria-label="Copia link">
+                          {copied ? <Check size={20} /> : <Copy size={20} />}
+                        </button>
+                      </div>
+                    )}
+                    {inviteError && (
+                      <p role="status" className={`mt-4 text-sm ${inviteError === 'Assegnazione completata.' ? 'text-green-700' : 'text-red-700'}`}>{inviteError}</p>
+                    )}
                 </div>
             </div>
         </div>
       )}
 
-      {view === 'CREATE' ? (
+      {view === 'PANELISTS' ? (
+        <PanelistManager
+          tests={tests}
+          onBack={() => setView('LIST')}
+          onLoadPanelists={onLoadPanelists}
+          onCreatePanelists={onCreatePanelists}
+          onResetPassword={onResetPanelistPassword}
+          onAssignToTest={onAssignPanelist}
+          onRevokeAssignment={onRevokePanelistAssignment}
+          onDeletePanelist={onDeletePanelist}
+        />
+      ) : view === 'CREATE' ? (
         <div className="max-w-4xl mx-auto">
           <button onClick={() => setView('LIST')} className="flex items-center gap-2 text-slate-500 mb-8 hover:text-indigo-600 font-bold transition-colors"> <ArrowLeft size={20} /> Dashboard </button>
           <h2 className="text-4xl font-black text-slate-900 mb-10 tracking-tighter">{editingId ? 'Modifica Sessione' : 'Nuovo Test'}</h2>
@@ -970,7 +1084,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div className="pt-10 border-t-2 border-slate-50 flex justify-end">
-                  <button onClick={handleSave} className="px-12 py-5 bg-indigo-600 text-white font-black rounded-3xl shadow-2xl hover:bg-indigo-700 transition-all active:scale-95 flex items-center gap-3"> <Save size={24} /> SALVA PROGETTO </button>
+                  <button onClick={() => void handleSave()} disabled={savingTest} className="px-12 py-5 bg-indigo-600 text-white font-black rounded-3xl shadow-2xl hover:bg-indigo-700 transition-all active:scale-95 flex items-center gap-3 disabled:opacity-50">
+                    {savingTest ? <Loader2 size={24} className="animate-spin" /> : <Save size={24} />}
+                    {savingTest ? 'SALVATAGGIO...' : 'SALVA PROGETTO'}
+                  </button>
               </div>
           </div>
         </div>
@@ -982,40 +1099,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <h1 className="text-5xl font-black text-slate-900 tracking-tighter">Pannello Leader</h1>
                 </div>
                 <div className="flex gap-4">
-                    <button onClick={() => setShowInviteModal(true)} className="bg-white px-8 py-4 border-2 border-slate-100 rounded-3xl font-black flex items-center gap-2"> <QrCode size={24} /> INVITA </button>
+                    <button onClick={() => void onLogout()} className="rounded-3xl border-2 border-slate-100 bg-white px-6 py-4 font-black text-slate-500">ESCI</button>
+                    <button onClick={() => setView('PANELISTS')} className="flex items-center gap-2 rounded-3xl border-2 border-slate-100 bg-white px-6 py-4 font-black text-indigo-600"><Users size={20} /> PANELISTI</button>
                     <button onClick={() => { resetForm(); setView('CREATE'); }} className="bg-indigo-600 px-8 py-4 text-white rounded-3xl font-black shadow-2xl flex items-center gap-2 hover:bg-indigo-700"> <Plus size={24} /> NUOVO TEST </button>
                 </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
                 {tests.map(test => (
-                    <div key={test.id} className="bg-white p-8 rounded-[40px] border border-slate-100 shadow-sm hover:shadow-xl transition-all relative overflow-hidden group">
+                    <div key={test.id} className="bg-white p-6 md:p-8 rounded-[40px] border border-slate-100 shadow-sm hover:shadow-xl transition-all">
                         <div className="flex justify-between items-start mb-6">
                             <span className="px-3 py-1 bg-slate-100 text-slate-600 rounded-full text-[10px] font-black uppercase tracking-widest">{test.type}</span>
-                            <button onClick={() => onUpdateTest({...test, status: test.status === 'active' ? 'closed' : 'active'})} className={`flex items-center gap-2 text-[10px] font-black uppercase tracking-widest px-4 py-2 rounded-full transition-all ${test.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-red-50 text-red-600'}`}>
+                            <button onClick={() => void onUpdateTest({...test, status: test.status === 'active' ? 'closed' : 'active'}).catch(error => alert(`Errore aggiornamento test: ${error instanceof Error ? error.message : 'errore inatteso'}`))} className={`flex items-center gap-2 text-[10px] font-black uppercase tracking-widest px-4 py-2 rounded-full transition-all ${test.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-red-50 text-red-600'}`}>
                                 {test.status === 'active' ? <><Wifi size={14}/> APERTO</> : <><StopCircle size={14}/> CHIUSO</>}
                             </button>
                         </div>
-                        <h3 className="text-2xl font-black text-slate-900 mb-8 leading-tight tracking-tighter">{test.name}</h3>
-                        {/* EDIT BUTTON MOVED HERE */}
-                        <button onClick={() => handleEditClick(test)} className="p-3 absolute top-6 right-6 text-slate-400 hover:text-indigo-600 rounded-2xl transition-all z-10" title="Modifica"><Pencil size={20}/></button>
-                        <div className="flex items-center gap-2 border-t-2 border-slate-50 pt-6">
+                        <h3 className="text-2xl font-black text-slate-900 mb-6 min-h-14 leading-tight tracking-tighter break-words">{test.name}</h3>
+                        <div className="grid grid-cols-4 gap-2 border-t-2 border-slate-50 pt-5">
+                            <button
+                                onClick={() => {
+                                  setInviteTest(test);
+                                  setInviteLink('');
+                                  setPanelistUsername('');
+                                  setInviteError(null);
+                                  setShowInviteModal(true);
+                                }}
+                                className="flex h-11 w-full items-center justify-center rounded-xl text-indigo-600 transition-all hover:bg-indigo-50"
+                                title="Invita o assegna panelista"
+                                aria-label={`Invita o assegna panelista al test ${test.name}`}
+                            >
+                                <QrCode size={20}/>
+                            </button>
                             <button 
                                 onClick={() => {
                                     if (window.confirm(`Sei sicuro di voler eliminare definitivamente il test "${test.name}"? L'azione è irreversibile.`)) {
-                                        onDeleteTest(test.id);
+                                        void onDeleteTest(test.id).catch(error => alert(`Errore eliminazione test: ${error instanceof Error ? error.message : 'errore inatteso'}`));
                                     }
                                 }} 
-                                className="p-3 text-slate-300 hover:text-red-500 rounded-2xl transition-all" 
+                                className="flex h-11 w-full items-center justify-center rounded-xl text-slate-400 transition-all hover:bg-red-50 hover:text-red-500"
                                 title="Elimina Test"
+                                aria-label={`Elimina il test ${test.name}`}
                             >
                                 <Trash2 size={20}/>
                             </button>
-                            <button onClick={() => { setSelectedTest(test); setView('DETAIL'); }} className="flex-1 py-3 text-indigo-600 font-black hover:bg-indigo-50 rounded-2xl flex items-center justify-center gap-2 transition-all"> <BarChart2 size={20}/> ANALISI</button>
-                            {/* TASTO RESET AGGIUNTO QUI */}
-                            <button onClick={() => handleResetResults(test)} className="p-3 text-amber-500 hover:bg-amber-50 rounded-2xl transition-all" title="Svuota Risposte"><RefreshCw size={22}/></button>
-                            <button onClick={() => handleExportExcel(test)} className="p-3 text-emerald-600 hover:bg-emerald-50 rounded-2xl transition-all"><Download size={22}/></button>
-                            <button onClick={() => handleDuplicateTest(test)} className="p-3 text-slate-400 hover:text-indigo-600 rounded-2xl transition-all" title="Duplica Test"><Copy size={20} /></button>
+                            <button onClick={() => { setSelectedTest(test); setView('DETAIL'); }} className="col-span-2 flex h-11 items-center justify-center gap-2 rounded-xl font-black text-indigo-600 transition-all hover:bg-indigo-50">
+                                <BarChart2 size={20}/> ANALISI
+                            </button>
+                            <button onClick={() => handleResetResults(test)} className="flex h-11 w-full items-center justify-center rounded-xl text-amber-600 transition-all hover:bg-amber-50" title="Svuota Risposte" aria-label={`Svuota le risposte del test ${test.name}`}><RefreshCw size={20}/></button>
+                            <button onClick={() => handleExportExcel(test)} className="flex h-11 w-full items-center justify-center rounded-xl text-emerald-600 transition-all hover:bg-emerald-50" title="Esporta risposte" aria-label={`Esporta le risposte del test ${test.name}`}><Download size={20}/></button>
+                            <button onClick={() => handleDuplicateTest(test)} className="flex h-11 w-full items-center justify-center rounded-xl text-slate-500 transition-all hover:bg-indigo-50 hover:text-indigo-600" title="Duplica Test" aria-label={`Duplica il test ${test.name}`}><Copy size={20} /></button>
+                            <button onClick={() => handleEditClick(test)} className="flex h-11 w-full items-center justify-center rounded-xl text-slate-500 transition-all hover:bg-indigo-50 hover:text-indigo-600" title="Modifica" aria-label={`Modifica il test ${test.name}`}><Pencil size={20}/></button>
                         </div>
                     </div>
                 ))}

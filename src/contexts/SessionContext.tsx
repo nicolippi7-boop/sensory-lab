@@ -11,15 +11,14 @@
  */
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import type { AuthUser, Session, SessionContextType } from '../types';
+import type { AuthUser, Session, SessionContextType, UserRole } from '../types';
 import {
-  registerUser,
+  fetchUserRole,
   loginUser,
   logoutUser,
-  getCurrentUser,
-  getCurrentSession,
-  validateSession,
-  refreshAuthSession
+  supabase,
+  toAppSession,
+  toAuthUser
 } from '../services/authService';
 
 // Create context with undefined default
@@ -36,95 +35,65 @@ interface SessionProviderProps {
 export const SessionProvider: React.FC<SessionProviderProps> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [session, setSession] = useState<Session | null>(null);
+  const [role, setRole] = useState<UserRole | null>(null);
+  const [roleLoading, setRoleLoading] = useState(true);
+  const [initializing, setInitializing] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Initialize session on app load
+  // Supabase owns persistence and refresh; mirror its auth state into React.
   useEffect(() => {
-    const initializeSession = async () => {
-      try {
-        setLoading(true);
-        
-        // CRITICAL: Get stored session first (fast path)
-        const storedSession = getCurrentSession();
-        setSession(storedSession);
-
-        if (storedSession) {
-          // Validate session is still valid on server
-          const currentUser = await getCurrentUser();
-          if (currentUser) {
-            setUser(currentUser);
-          } else {
-            // Session invalid, try to refresh
-            const refreshed = await refreshAuthSession();
-            if (refreshed) {
-              const refreshedUser = await getCurrentUser();
-              if (refreshedUser) {
-                setUser(refreshedUser);
-                setSession(refreshed);
-              } else {
-                // Refresh failed, clear session
-                setUser(null);
-                setSession(null);
-              }
-            } else {
-              // Cannot refresh, clear session
-              setUser(null);
-              setSession(null);
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Session initialization error:', err);
-        setError('Failed to initialize session');
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    initializeSession();
-  }, []);
-
-  // Register handler
-  const handleRegister = useCallback(async (email: string, password: string) => {
-    try {
-      setError(null);
-      setLoading(true);
-
-      // Register and get session
-      const newSession = await registerUser(email, password);
-      setSession(newSession);
-
-      // Fetch user details
-      const currentUser = await getCurrentUser();
-      if (currentUser) {
-        setUser(currentUser);
-      }
-    } catch (err: any) {
-      const errorMessage = err.message || 'Registration failed';
-      setError(errorMessage);
-      console.error('Registration error:', err);
-      throw err;
-    } finally {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, authSession) => {
+      setSession(authSession ? toAppSession(authSession) : null);
+      setUser(authSession ? toAuthUser(authSession.user) : null);
+      setInitializing(false);
       setLoading(false);
-    }
+    });
+
+    return () => subscription.unsubscribe();
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!user?.id) {
+      setRole(null);
+      setRoleLoading(false);
+      setError(null);
+      return () => { active = false; };
+    }
+
+    setRole(null);
+    setRoleLoading(true);
+    void fetchUserRole(user.id)
+      .then(nextRole => {
+        if (active) {
+          setRole(nextRole);
+          setError(null);
+        }
+      })
+      .catch(err => {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Impossibile caricare il ruolo utente.');
+          console.error('Profile role loading error:', err);
+        }
+      })
+      .finally(() => {
+        if (active) setRoleLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [user?.id]);
 
   // Login handler
-  const handleLogin = useCallback(async (email: string, password: string) => {
+  const handleLogin = useCallback(async (usernameOrEmail: string, password: string) => {
     try {
       setError(null);
       setLoading(true);
 
       // Login and get session
-      const newSession = await loginUser(email, password);
-      setSession(newSession);
-
-      // Fetch user details
-      const currentUser = await getCurrentUser();
-      if (currentUser) {
-        setUser(currentUser);
-      }
+      const result = await loginUser(usernameOrEmail, password);
+      setSession(result.session);
+      setUser(result.user);
     } catch (err: any) {
       const errorMessage = err.message || 'Login failed';
       setError(errorMessage);
@@ -144,13 +113,11 @@ export const SessionProvider: React.FC<SessionProviderProps> = ({ children }) =>
       // Sign out from Supabase
       await logoutUser();
 
-      // Clear local state
-      setUser(null);
-      setSession(null);
     } catch (err: any) {
       const errorMessage = err.message || 'Logout failed';
       setError(errorMessage);
       console.error('Logout error:', err);
+      throw err;
     } finally {
       setLoading(false);
     }
@@ -158,16 +125,18 @@ export const SessionProvider: React.FC<SessionProviderProps> = ({ children }) =>
 
   // Check if authenticated
   const isAuthenticated = useCallback((): boolean => {
-    return validateSession() && user !== null;
+    return user !== null;
   }, [user]);
 
   const value: SessionContextType = {
     user,
     session,
+    role,
+    roleLoading,
+    initializing,
     loading,
     error,
     login: handleLogin,
-    register: handleRegister,
     logout: handleLogout,
     isAuthenticated
   };
@@ -204,8 +173,8 @@ export const useUser = (): AuthUser | null => {
  * CRITICAL: This ID must be included in all data queries for isolation
  */
 export const useUserId = (): string | null => {
-  const { user, session } = useSession();
-  return user?.id || session?.userId || null;
+  const { user } = useSession();
+  return user?.id || null;
 };
 
 /**

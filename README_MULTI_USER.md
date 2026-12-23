@@ -8,7 +8,7 @@ This sensory lab application has been enhanced with **production-ready multi-use
 
 ✅ **Complete Data Isolation** - User A cannot see User B's tests, results, or activity  
 ✅ **Multi-User Concurrency** - Multiple users work simultaneously without interference  
-✅ **Secure Authentication** - Email/password with JWT tokens via Supabase Auth  
+✅ **Secure Authentication** - Panelist username/password and organizer email/password via Supabase Auth  
 ✅ **Database-Level Protection** - Row Level Security (RLS) policies enforce isolation  
 ✅ **Audit Trail** - Session logs track all user activities  
 ✅ **Production-Ready** - Enterprise-grade security and scalability  
@@ -77,8 +77,9 @@ cp .env.local.example .env.local
 ### 3. Load Database Schema
 
 ```bash
-# Go to Supabase Dashboard > SQL Editor
-# Create new query > Paste entire database-schema.sql > Run
+# Run database-schema.sql, then the two migrations in supabase/migrations
+# Deploy: supabase functions deploy manage-panelists
+# Disable public signup in Supabase Auth settings
 ```
 
 ### 4. Verify Setup
@@ -92,8 +93,8 @@ npm run verify-setup
 
 ```bash
 npm run dev
-# Visit http://localhost:5173
-# Create account > Login > Test isolation
+# Visit http://localhost:5173 and sign in with the existing organizer account
+# Create panelists from the dashboard; panelists sign in with username/password
 ```
 
 ---
@@ -103,7 +104,7 @@ npm run dev
 ```
 src/
 ├── components/
-│   ├── AuthPage.tsx                 ✓ NEW: Login/Register UI
+│   ├── AuthPage.tsx                 ✓ Username/email login UI
 │   ├── ProtectedRoute.tsx           ✓ NEW: Authentication gating
 │   └── AdminDashboard.tsx           - Update to use isolated queries
 │

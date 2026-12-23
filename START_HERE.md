@@ -6,7 +6,7 @@ Welcome! Your sensory lab application now has **production-ready multi-user sess
 
 ## 📋 What You Have
 
-✅ Complete authentication system (email/password)  
+✅ Authentication with panelist username/password and organizer email/password
 ✅ User data isolation (User A cannot see User B's data)  
 ✅ Multi-user support (unlimited concurrent users)  
 ✅ Database security (Row Level Security policies)  
@@ -48,13 +48,15 @@ cp .env.local.example .env.local
 4. Copy entire contents of `database-schema.sql`
 5. Paste into SQL Editor
 6. Click Run
+7. Ensure the initial Panel Leader Auth user exists in Supabase Authentication > Users
+8. Apply `20261222161500_panelist_assignments.sql`, then promote the existing profile to `organizer`
+9. Apply `20261222193000_managed_panelist_accounts.sql`, then `20261222200000_panelist_provisioning_requests.sql`
+10. Deploy `supabase/functions/manage-panelists` and disable public signup in Supabase Auth
 
 ### Step 6: Test It! (1 min)
 ```bash
 npm run dev
-# Browser 1: Create account alice@example.com > Create test
-# Browser 2 (Incognito): Create account bob@example.com
-# Verify: Bob cannot see Alice's test ✅
+# Sign in as the existing Panel Leader, create panelists, and test with their usernames
 ```
 
 ---
@@ -79,54 +81,9 @@ npm run dev
 
 ---
 
-## 🛠️ Integration Work Needed
+## 🛠️ Current App
 
-Your existing components need updates to use the new isolation system:
-
-### Update 1: App.tsx - Add SessionProvider
-
-```typescript
-import { SessionProvider } from './contexts/SessionContext';
-import { useSession } from './contexts/SessionContext';
-
-export default function App() {
-  return (
-    <SessionProvider>
-      <AppContent />
-    </SessionProvider>
-  );
-}
-
-function AppContent() {
-  const { isAuthenticated } = useSession();
-  
-  if (!isAuthenticated()) {
-    return <AuthPage onAuthSuccess={() => {}} />;
-  }
-  
-  // Rest of your app...
-}
-```
-
-### Update 2: AdminDashboard.tsx - Use Isolated Queries
-
-Replace:
-```typescript
-const { data: testsData } = await supabase.from('tests').select('*');
-```
-
-With:
-```typescript
-import { fetchUserTests } from '../services/isolatedDataService';
-import { useUserId } from '../contexts/SessionContext';
-
-const userId = useUserId();
-const tests = await fetchUserTests(userId);
-```
-
-### Update 3: TestRunner.tsx - Similar Changes
-
-Use isolated queries for fetching and submitting results.
+The session provider, role checks, isolated data services, username login, and Panelist Manager are already wired into the application. Do not copy integration snippets into `App.tsx`; follow `IMPLEMENTATION_GUIDE.md` and `DEPLOYMENT_GUIDE.md` for Supabase setup.
 
 ---
 
@@ -136,10 +93,14 @@ Before deploying to production:
 
 - [ ] Supabase project created
 - [ ] Database schema loaded (database-schema.sql executed)
+- [ ] Both Supabase migrations applied in order
+- [ ] Initial organizer account promoted before applying the managed-account migration
+- [ ] All three migrations applied in timestamp order
+- [ ] `manage-panelists` Edge Function deployed
+- [ ] Public signup disabled in Supabase Auth
 - [ ] Environment variables set in deployment platform
-- [ ] App.tsx wrapped with SessionProvider
-- [ ] AdminDashboard updated to use isolated queries
-- [ ] TestRunner updated to use isolated queries
+- [ ] Panelist username/password login tested
+- [ ] Organizer password reset workflow tested
 - [ ] Tested with 2 concurrent users - cannot see each other's data
 - [ ] Tested session expiry handling
 - [ ] Tested logout clears session
@@ -186,11 +147,9 @@ docker run -p 80:80 sensory-lab
 # Terminal 1
 npm run dev
 
-# Browser 1: Create account alice@example.com
-# Create test called "Alice's Panel"
-
-# Browser 2 (Incognito): Create account bob@example.com
-# ✅ Alice's Panel should NOT be visible
+# Create two panelist accounts from the Panel Leader dashboard and assign them the same test
+# Sign in as each panelist in separate browsers
+# ✅ Both can run the assigned test; each response is stored under its own account
 ```
 
 ### Test 2: Direct Access Blocked

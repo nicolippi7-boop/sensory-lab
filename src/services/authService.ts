@@ -6,12 +6,13 @@
  * This service handles all authentication operations and session management.
  * CRITICAL FOR DATA ISOLATION:
  * - All Supabase calls include user context validation
- * - Session tokens are securely stored and validated
+ * - Supabase Auth owns session persistence, validation, and refresh
  * - User ID is extracted from authenticated session and used for all data queries
  */
 
 import { createClient } from '@supabase/supabase-js';
-import type { Session, AuthUser } from '../types';
+import type { AuthSession as SupabaseSession, AuthUser as SupabaseUser } from '@supabase/supabase-js';
+import type { Session, AuthUser, UserRole } from '../types';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
@@ -25,100 +26,44 @@ if (!supabaseUrl || !supabaseAnonKey) {
 // ============================================================================
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-// ============================================================================
-// Session Storage - Secure token management
-// ============================================================================
-const SESSION_STORAGE_KEY = 'sensory_auth_session';
-const TOKEN_EXPIRY_BUFFER = 5 * 60 * 1000; // 5 minutes before actual expiry
+export const toAppSession = (session: SupabaseSession): Session => ({
+  userId: session.user.id,
+  email: session.user.email || '',
+  token: session.access_token,
+  expiresAt: (session.expires_at ?? Math.floor(Date.now() / 1000 + session.expires_in)) * 1000
+});
 
-/**
- * Store session securely in localStorage
- * SECURITY NOTE: In production, use httpOnly cookies instead of localStorage
- */
-export const storeSession = (session: Session): void => {
-  localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-};
+export const toAuthUser = (user: SupabaseUser): AuthUser => ({
+  id: user.id,
+  email: user.email || '',
+  created_at: user.created_at || new Date().toISOString(),
+  last_sign_in_at: user.last_sign_in_at,
+  displayName: typeof user.user_metadata?.display_name === 'string'
+    ? user.user_metadata.display_name
+    : undefined
+});
 
-/**
- * Retrieve stored session from localStorage
- * CRITICAL: Validate token expiry before using
- */
-export const getStoredSession = (): Session | null => {
-  const stored = localStorage.getItem(SESSION_STORAGE_KEY);
-  if (!stored) return null;
-
-  const session: Session = JSON.parse(stored);
-
-  // CRITICAL: Validate token has not expired
-  // This prevents using stale tokens that may have been revoked
-  if (Date.now() > session.expiresAt) {
-    localStorage.removeItem(SESSION_STORAGE_KEY);
-    return null;
-  }
-
-  return session;
-};
-
-/**
- * Clear session from storage - called on logout
- */
-export const clearStoredSession = (): void => {
-  localStorage.removeItem(SESSION_STORAGE_KEY);
-};
+interface AuthenticationResult {
+  session: Session;
+  user: AuthUser;
+}
 
 // ============================================================================
-// Authentication Functions - User registration and login
+// Authentication Functions - Login
 // ============================================================================
 
 /**
- * Register a new user with Supabase Auth
- * CRITICAL DATA ISOLATION:
- * - Each user gets a unique ID from Supabase
- * - This ID is used to partition all subsequent data
- */
-export const registerUser = async (email: string, password: string): Promise<Session> => {
-  try {
-    // Create user in Supabase Auth
-    const { data: authData, error: authError } = await supabase.auth.signUp({
-      email,
-      password
-    });
-
-    if (authError) throw authError;
-    if (!authData.user) throw new Error('Registration failed: No user created');
-
-    // Extract session information from Supabase response
-    const { user, session } = authData;
-    
-    if (!session) {
-      throw new Error('No session returned from registration. Please verify your email.');
-    }
-
-    const userSession: Session = {
-      userId: user.id,  // CRITICAL: Unique user ID from Supabase Auth
-      email: user.email || email,
-      token: session.access_token,
-      expiresAt: Date.now() + (session.expires_in * 1000) - TOKEN_EXPIRY_BUFFER
-    };
-
-    // Store session securely
-    storeSession(userSession);
-
-    return userSession;
-  } catch (error) {
-    console.error('Registration error:', error);
-    throw error;
-  }
-};
-
-/**
- * Login user with email and password
+ * Login by panelist username or organizer email.
  * CRITICAL DATA ISOLATION:
  * - Validates credentials against Supabase Auth
  * - Returns secure session with user ID for all subsequent queries
  */
-export const loginUser = async (email: string, password: string): Promise<Session> => {
+export const loginUser = async (usernameOrEmail: string, password: string): Promise<AuthenticationResult> => {
   try {
+    const login = usernameOrEmail.trim();
+    const email = login.includes('@')
+      ? login
+      : `${login.toLowerCase()}@panelist.sensory-lab.example.com`;
     const { data, error } = await supabase.auth.signInWithPassword({
       email,
       password
@@ -129,17 +74,10 @@ export const loginUser = async (email: string, password: string): Promise<Sessio
       throw new Error('Login failed: Invalid response from server');
     }
 
-    const userSession: Session = {
-      userId: data.user.id,  // CRITICAL: Unique user ID from Supabase Auth
-      email: data.user.email || email,
-      token: data.session.access_token,
-      expiresAt: Date.now() + (data.session.expires_in * 1000) - TOKEN_EXPIRY_BUFFER
+    return {
+      session: toAppSession(data.session),
+      user: toAuthUser(data.user)
     };
-
-    // Store session securely
-    storeSession(userSession);
-
-    return userSession;
   } catch (error) {
     console.error('Login error:', error);
     throw error;
@@ -147,21 +85,11 @@ export const loginUser = async (email: string, password: string): Promise<Sessio
 };
 
 /**
- * Logout user
- * CRITICAL: Revoke session on server and clear local storage
- * This prevents token reuse and ensures clean session termination
+ * Logout user and let Supabase clear its persisted auth session
  */
 export const logoutUser = async (): Promise<void> => {
-  try {
-    // Sign out from Supabase (invalidates token on server)
-    const { error } = await supabase.auth.signOut();
-    if (error) console.warn('Server logout error:', error);
-  } catch (error) {
-    console.error('Logout error:', error);
-  } finally {
-    // Always clear local session, even if server call fails
-    clearStoredSession();
-  }
+  const { error } = await supabase.auth.signOut();
+  if (error) throw error;
 };
 
 /**
@@ -170,48 +98,43 @@ export const logoutUser = async (): Promise<void> => {
  * Returns user object with ID that must be used for all data queries
  */
 export const getCurrentUser = async (): Promise<AuthUser | null> => {
-  try {
-    const { data: { user }, error } = await supabase.auth.getUser();
-    if (error) throw error;
-    if (!user) return null;
+  const { data: { user }, error } = await supabase.auth.getUser();
+  if (error) throw error;
+  return user ? toAuthUser(user) : null;
+};
 
-    return {
-      id: user.id,
-      email: user.email || '',
-      created_at: user.created_at || new Date().toISOString(),
-      last_sign_in_at: user.last_sign_in_at
-    };
-  } catch (error) {
-    console.error('Error getting user:', error);
-    return null;
+/**
+ * Get current session from Supabase Auth
+ */
+export const getCurrentSession = async (): Promise<Session | null> => {
+  const { data: { session }, error } = await supabase.auth.getSession();
+  if (error) throw error;
+  return session ? toAppSession(session) : null;
+};
+
+export const fetchUserRole = async (userId: string): Promise<UserRole> => {
+  const { data, error } = await supabase
+    .from('user_profiles')
+    .select('role')
+    .eq('id', userId)
+    .single();
+
+  if (error) {
+    if (error.code === 'PGRST116') {
+      throw new Error('Profilo utente non trovato o non visibile in user_profiles. Verifica che esista una riga per questo account e che SELECT/RLS permetta la lettura del proprio profilo.');
+    }
+    if (error.code === '42501' || error.code === '401') {
+      throw new Error(`Supabase ha negato la lettura del ruolo (${error.code}). Verifica il grant SELECT e la policy RLS su user_profiles.`);
+    }
+    throw new Error(`Lettura del ruolo fallita su Supabase (${error.code}): ${error.message}`);
   }
-};
-
-/**
- * Get current session
- * CRITICAL: Returns session with user ID needed for data isolation
- */
-export const getCurrentSession = (): Session | null => {
-  return getStoredSession();
-};
-
-/**
- * Validate session is active and not expired
- * CRITICAL: Used by middleware to enforce authentication
- */
-export const validateSession = (): boolean => {
-  const session = getStoredSession();
-  return session !== null;
-};
-
-/**
- * Get current user ID for data queries
- * CRITICAL: This ID MUST be included in all database queries
- * to enforce user-scoped data isolation
- */
-export const getUserId = (): string | null => {
-  const session = getStoredSession();
-  return session?.userId || null;
+  if (!data || (data.role !== 'panelist' && data.role !== 'organizer')) {
+    const roleHint = data?.role === 'judge'
+      ? ' Il database usa ancora il ruolo judge: applica la migrazione panelist_assignments.'
+      : '';
+    throw new Error(`Ruolo utente non valido.${roleHint} Contatta il Panel Leader.`);
+  }
+  return data.role;
 };
 
 /**
@@ -219,22 +142,7 @@ export const getUserId = (): string | null => {
  * CRITICAL: Handles token refresh to maintain session validity
  */
 export const refreshAuthSession = async (): Promise<Session | null> => {
-  try {
-    const { data, error } = await supabase.auth.refreshSession();
-    if (error) throw error;
-    if (!data.session || !data.user) return null;
-
-    const userSession: Session = {
-      userId: data.user.id,
-      email: data.user.email || '',
-      token: data.session.access_token,
-      expiresAt: Date.now() + (data.session.expires_in * 1000) - TOKEN_EXPIRY_BUFFER
-    };
-
-    storeSession(userSession);
-    return userSession;
-  } catch (error) {
-    console.error('Error refreshing session:', error);
-    return null;
-  }
+  const { data, error } = await supabase.auth.refreshSession();
+  if (error) throw error;
+  return data.session ? toAppSession(data.session) : null;
 };

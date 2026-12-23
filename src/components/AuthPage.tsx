@@ -1,31 +1,30 @@
 /**
  * ============================================================================
- * Authentication Components - Login & Register UI
+ * Authentication Components - Username/Email Login UI
  * ============================================================================
  * 
  * These components handle user authentication flow.
  * CRITICAL FOR DATA ISOLATION:
- * - Login/Register validates credentials with Supabase Auth
+ * - Login validates credentials with Supabase Auth
  * - Creates secure session with unique user ID
  * - Session must be validated before accessing any data
  */
 
 import React, { useState } from 'react';
 import { useSession } from '../contexts/SessionContext';
-import { LogIn, UserPlus, AlertCircle, Loader2, ChefHat } from 'lucide-react';
+import { LogIn, AlertCircle, Loader2, ChefHat } from 'lucide-react';
 
 interface AuthPageProps {
   onAuthSuccess: () => void;
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess }) => {
-  const [isLogin, setIsLogin] = useState(true);
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   
-  const { login, register } = useSession();
+  const { login } = useSession();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,13 +32,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess }) => {
     setLocalError(null);
 
     try {
-      if (isLogin) {
-        // CRITICAL: Login creates secure session with user ID
-        await login(email, password);
-      } else {
-        // CRITICAL: Register creates new user and session
-        await register(email, password);
-      }
+      await login(username, password);
 
       // Success - navigate to main app
       onAuthSuccess();
@@ -63,7 +56,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess }) => {
 
           <h1 className="text-3xl font-black text-center mb-2">Sensory Lab</h1>
           <p className="text-center text-slate-600 mb-8">
-            {isLogin ? 'Access your sensory testing panel' : 'Create a new account'}
+            Access your sensory testing panel
           </p>
 
           {/* Error Message */}
@@ -78,15 +71,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess }) => {
           <form onSubmit={handleSubmit} className="space-y-4 mb-6">
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-2">
-                Email
+                Username o email Panel Leader
               </label>
               <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="your@email.com"
+                type="text"
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="nome.cognome"
                 required
                 disabled={loading}
+                autoCapitalize="none"
                 className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent disabled:opacity-50"
               />
             </div>
@@ -97,6 +92,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess }) => {
               </label>
               <input
                 type="password"
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
@@ -108,55 +104,26 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess }) => {
 
             <button
               type="submit"
-              disabled={loading || !email || !password}
+              disabled={loading || !username || !password}
               className="w-full py-3 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 transition"
             >
               {loading ? (
                 <>
                   <Loader2 size={20} className="animate-spin" />
-                  {isLogin ? 'Signing in...' : 'Creating account...'}
+                  Signing in...
                 </>
               ) : (
                 <>
-                  {isLogin ? (
-                    <>
-                      <LogIn size={20} />
-                      Sign In
-                    </>
-                  ) : (
-                    <>
-                      <UserPlus size={20} />
-                      Create Account
-                    </>
-                  )}
+                  <LogIn size={20} />
+                  Sign In
                 </>
               )}
             </button>
           </form>
 
-          {/* Toggle Auth Mode */}
-          <div className="text-center">
-            <p className="text-slate-600 text-sm">
-              {isLogin ? "Don't have an account? " : 'Already have an account? '}
-              <button
-                onClick={() => {
-                  setIsLogin(!isLogin);
-                  setLocalError(null);
-                  setEmail('');
-                  setPassword('');
-                }}
-                disabled={loading}
-                className="text-indigo-600 font-semibold hover:underline disabled:opacity-50"
-              >
-                {isLogin ? 'Sign up' : 'Sign in'}
-              </button>
-            </p>
-          </div>
-
-          {/* Security Info */}
           <div className="mt-8 p-4 bg-indigo-50 rounded-lg">
             <p className="text-xs text-indigo-700 leading-relaxed">
-              <strong>🔒 Secure:</strong> Your data is encrypted and isolated. Each user's data is completely separate and invisible to other users.
+              Gli account dei panelisti vengono creati dal Panel Leader. Accedi con il tuo username e la password che ti è stata consegnata.
             </p>
           </div>
         </div>

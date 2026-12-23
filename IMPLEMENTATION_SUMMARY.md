@@ -56,9 +56,9 @@ USER LOGIN → SUPABASE AUTH → SESSION CREATED → USERID STORED
 ## Files Implemented (12 Total)
 
 ### Core Authentication (3 files)
-1. **`src/services/authService.ts`** - Handles login, register, session management
+1. **`src/services/authService.ts`** - Handles username/email login and session management
 2. **`src/contexts/SessionContext.tsx`** - React context providing user session throughout app
-3. **`src/components/AuthPage.tsx`** - Beautiful login/register UI
+3. **`src/components/AuthPage.tsx`** - Username/email login UI
 
 ### Data Isolation (2 files)
 4. **`src/services/isolatedDataService.ts`** - ALL database queries with userid validation
@@ -269,7 +269,7 @@ npm run verify-setup
 ### 5. Test It
 ```bash
 npm run dev
-# Browser: Create account > Login > Create test
+# Sign in with the existing organizer account > Create test
 # Another browser incognito: Create different account
 # Verify: Cannot see first account's test
 ```
@@ -408,7 +408,7 @@ WHERE tablename IN ('sensory_tests', 'judge_results');
 - Error message sanitization
 
 ### ✅ User Experience
-- Beautiful login/register UI
+- Username/email login UI with public registration disabled
 - Fast authentication
 - Automatic session restoration
 - Clear error messages
@@ -426,9 +426,9 @@ WHERE tablename IN ('sensory_tests', 'judge_results');
 ## File Reference
 
 ### Authentication Files
-- `authService.ts` - Register, login, logout, session management
+- `authService.ts` - Login, logout, session management
 - `SessionContext.tsx` - React context provider
-- `AuthPage.tsx` - UI for login/register
+- `AuthPage.tsx` - Username/email login UI
 
 ### Data Files
 - `isolatedDataService.ts` - All CRUD operations with userId validation
@@ -489,7 +489,7 @@ A: Yes - complete data isolation means users' data is not mixed. Right to deleti
 
 ### Short Term (This Week)
 1. [ ] Load database-schema.sql into Supabase
-2. [ ] Test login/register flow
+2. [ ] Test organizer and panelist login flows
 3. [ ] Test with 2 concurrent users
 4. [ ] Verify data isolation works
 

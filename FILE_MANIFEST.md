@@ -10,14 +10,11 @@ This document lists all files created/modified for the multi-user isolation syst
 **File**: `src/services/authService.ts`  
 **Purpose**: Core authentication logic  
 **Key Functions**:
-- `registerUser(email, password)` - Create new user account
-- `loginUser(email, password)` - Authenticate user
+- `loginUser(usernameOrEmail, password)` - Authenticate a panelist username or organizer email
 - `logoutUser()` - Sign out and clear session
 - `getCurrentUser()` - Get authenticated user info
-- `getCurrentSession()` - Retrieve stored session
+- `getCurrentSession()` - Retrieve the active Supabase Auth session
 - `refreshAuthSession()` - Refresh expired token
-- `validateSession()` - Check if session is valid
-- `getUserId()` - Get current user's ID
 
 **Lines**: 260  
 **Status**: ✅ Production-ready
@@ -40,15 +37,14 @@ This document lists all files created/modified for the multi-user isolation syst
 
 ---
 
-### 3. Login/Register UI
+### 3. Username/Email Login UI
 **File**: `src/components/AuthPage.tsx`  
 **Purpose**: Beautiful authentication UI  
 **Features**:
-- Email/password login
-- User registration
+- Panelist username/password and organizer email/password login
 - Error messages
 - Loading states
-- Toggle between login/register
+- Public registration is disabled
 
 **Lines**: 150  
 **Status**: ✅ Production-ready
@@ -230,7 +226,7 @@ This document lists all files created/modified for the multi-user isolation syst
 - Added `SessionContextType` interface
 - Added `userId` field to `SensoryTest`
 - Added `userId` and `testUserId` fields to `JudgeResult`
-- Updated `ViewState` to include 'LOGIN' and 'REGISTER'
+- `ViewState` contains the authenticated app views
 - Updated `P2PMessage` to include userId in payload
 
 **Impact**: Enables type-safe user context throughout app  
@@ -369,7 +365,7 @@ This document lists all files created/modified for the multi-user isolation syst
 - [x] Authentication service
 - [x] Session management
 - [x] React context provider
-- [x] Login/register UI
+- [x] Username/email login UI
 - [x] Protected routes
 - [x] Data service with isolation
 - [x] Security utilities

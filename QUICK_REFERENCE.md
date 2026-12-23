@@ -1,25 +1,37 @@
 # Quick Reference - Multi-User Isolation System
 
-## Setup (5 minutes)
+## Setup
 
 ```bash
-# 1. Create .env.local from template
+# Create .env.local from template
 cp .env.local.example .env.local
 
-# 2. Add Supabase credentials to .env.local
+# Add Supabase credentials to .env.local
 VITE_SUPABASE_URL=https://your-project.supabase.co
 VITE_SUPABASE_ANON_KEY=your-anon-key
 
-# 3. Load database schema
+# Load database schema
 # Supabase Dashboard > SQL Editor > Create Query
 # Copy & paste entire database-schema.sql > Run
 
-# 4. Verify setup
+# If needed, create the initial Panel Leader in Supabase Authentication > Users
+
+# Run 20261222161500_panelist_assignments.sql
+# Promote the existing Panel Leader profile to organizer in SQL Editor
+# Run 20261222193000_managed_panelist_accounts.sql
+# Run 20261222200000_panelist_provisioning_requests.sql
+
+# Deploy the account-management function
+supabase functions deploy manage-panelists
+
+# Verify setup
 npm run verify-setup
 
-# 5. Run application
+# Run application
 npm run dev
 ```
+
+Before applying the managed-account migrations, ensure an Auth user exists for the Panel Leader and promote its profile to `organizer`. Apply all three migrations in timestamp order, deploy the Edge Function, and disable public signup in Supabase Auth. Panelists are created in the dashboard and log in using their generated username and password.
 
 ---
 
@@ -118,19 +130,16 @@ import { ProtectedRoute } from './ProtectedRoute';
 </ProtectedRoute>
 ```
 
-### Login/Register
+### Login
 
 ```typescript
 import { useSession } from './contexts/SessionContext';
 
 const MyComponent = () => {
-  const { login, register, logout } = useSession();
+  const { login, logout } = useSession();
   
-  // Login
-  await login('user@example.com', 'password');
-  
-  // Register
-  await register('user@example.com', 'password');
+  // Panelists use their username; the Panel Leader can use the existing email.
+  await login('maria.rossi', 'password');
   
   // Logout
   await logout();
@@ -206,7 +215,7 @@ When adding new features:
 - [ ] Does it query data? If yes, filter by `userId`
 - [ ] Does it modify data? If yes, validate ownership first
 - [ ] Does it handle errors? If yes, use `createSecureErrorMessage`
-- [ ] Does it interact with auth? If yes, check `validateSession`
+- [ ] Does it interact with auth? If yes, use the Supabase session from `getCurrentSession`
 - [ ] Could it leak user data? If yes, add sanitization
 
 ---
@@ -270,9 +279,9 @@ console.log(session?.expiresAt);  // Expiry time
 
 ### Validate Session
 ```typescript
-import { validateSession } from '../services/authService';
+import { getCurrentSession } from '../services/authService';
 
-if (!validateSession()) {
+if (!(await getCurrentSession())) {
   // Session invalid - redirect to login
 }
 ```
@@ -282,7 +291,7 @@ if (!validateSession()) {
 import { refreshAuthSession } from '../services/authService';
 
 const newSession = await refreshAuthSession();
-// Returns new session or null if refresh failed
+// Returns the refreshed session, null if no session exists, or throws on error
 ```
 
 ---
@@ -338,7 +347,7 @@ const userId = useUserId();
 const isAuth = useIsAuthenticated();
 
 // Get session context
-const { login, register, logout, isAuthenticated } = useSession();
+const { login, logout, isAuthenticated } = useSession();
 ```
 
 ---

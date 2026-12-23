@@ -32,6 +32,15 @@ This guide covers deployment to production with proper security, scalability, an
 ### Database
 
 - [ ] Schema loaded: `database-schema.sql` executed
+- [ ] Reviewed and applied `supabase/migrations/20261222161500_panelist_assignments.sql`
+- [ ] Reviewed and applied `supabase/migrations/20261222193000_managed_panelist_accounts.sql`
+- [ ] Reviewed and applied `supabase/migrations/20261222200000_panelist_provisioning_requests.sql`
+- [ ] First organizer promoted manually
+- [ ] Public signup disabled in Supabase Auth settings
+- [ ] `manage-panelists` Edge Function deployed with JWT verification
+- [ ] Assignment-order test passed against a disposable database
+- [ ] Username uniqueness test passed against a disposable database with at least two profiles
+- [ ] Provisioning idempotency test passed against a disposable database with an organizer
 - [ ] RLS enabled on all tables
 - [ ] Indexes created for query performance
 - [ ] Backups configured and tested
@@ -103,12 +112,24 @@ vercel deploy --prod
 ### Step 5: Verify Production
 
 1. Visit production URL
-2. Create account
-3. Create a test
-4. Open different browser/incognito
-5. Create different account
-6. Verify cannot see first user's test
-7. Verify session works correctly
+2. Sign in as the Panel Leader with the existing organizer credentials
+3. Create a test and create a panelist in **Panelisti**
+4. Verify the generated username and assign the panelist to a test
+5. Sign in as that panelist in a separate browser using username and password
+6. Verify the panelist sees only assigned tests and cannot open the organizer dashboard
+7. Test administrator password reset and sign-in with the new password
+
+### Managed panelist accounts
+
+Apply the managed-account and provisioning-request SQL migrations after the assignment migration, in timestamp order, then deploy the updated Edge Function:
+
+```bash
+supabase functions deploy manage-panelists
+```
+
+Supabase injects the service-role secret into the Edge Function runtime. Do not copy it into Vercel, Netlify, `.env.local`, or any `VITE_*` setting. The app creates panelists in batches of up to 100 using `Nome;Cognome;Password` rows; batch outcomes are reported per person, so a failed assignment does not erase an account that was already created.
+
+Disable public email signup in **Supabase Dashboard > Authentication > Sign In / Providers > Email**. The database provisioning trigger verifies a one-time request stored in a private table by the server-side function.
 
 ---
 
@@ -523,11 +544,7 @@ netlify api listDeployLogs [site-id]
 
 ### Session Timeouts
 
-In `authService.ts`, adjust token buffer:
-
-```typescript
-const TOKEN_EXPIRY_BUFFER = 2 * 60 * 1000;  // 2 min instead of 5
-```
+Supabase Auth manages token refresh and session persistence. Check Supabase Auth settings and browser console logs if sessions are not restored.
 
 ### CORS Errors
 

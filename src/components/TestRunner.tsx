@@ -1,13 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { TestType } from '../types';
 import type { SensoryTest, JudgeResult, TDSLogEntry, Product, TILogEntry, Attribute, TriangleResponse } from '../types';
 import { Play, Square, CheckCircle, ArrowRight, MousePointer2, Info, Clock, MapPin, RefreshCcw, Target, Layers, Eye, Grid, List, Tag, Star, X, Pencil } from 'lucide-react';
-import { supabase } from './supabaseClient';
 
 interface TestRunnerProps {
   test: SensoryTest;
   judgeName: string;
-  userId: string | null;
   onComplete: (result: JudgeResult) => void;
   onExit: () => void;
 }
@@ -21,6 +19,21 @@ const shuffleArray = <T,>(array: T[]): T[] => {
         [newArr[i], newArr[j]] = [newArr[j], newArr[i]];
     }
     return newArr;
+};
+
+const getAssignedProducts = (test: SensoryTest): Product[] | null => {
+  if (!test.assignmentId) return null;
+  if (!test.sampleOrder?.length) return [];
+
+  const products = test.sampleOrder.map(sample => {
+    const configuredProduct = test.config.products.find(product => product.id === sample.id);
+    return configuredProduct
+      ? { ...configuredProduct, name: sample.name, code: sample.code }
+      : null;
+  });
+  return products.some(product => product === null)
+    ? []
+    : products.filter((product): product is Product => product !== null);
 };
 
 interface ThumbOnlyRangeProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange' | 'type' | 'value'> {
@@ -87,8 +100,9 @@ const ThumbOnlyRange: React.FC<ThumbOnlyRangeProps> = ({ value, onChange, classN
   );
 };
 
-export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId, onComplete, onExit }) => {
+export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, onComplete, onExit }) => {
   const [products, setProducts] = useState<Product[]>([]);
+  const [orderError, setOrderError] = useState<string | null>(null);
   const [currentProductIndex, setCurrentProductIndex] = useState(0);
   
   // NUOVI STATI PER LE NOTE
@@ -137,18 +151,32 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
   const [newAttribute, setNewAttribute] = useState('');
 
   // Chiave univoca per il salvataggio
-  const storageKey = `sensoryTest_${test.id}_${judgeName}`;
+  const executionId = test.assignmentId || test.id;
+  const storageKey = `sensoryTest_${executionId}_${judgeName}`;
+  const assignedProducts = useMemo(
+    () => getAssignedProducts(test),
+    [test.assignmentId, test.sampleOrder, test.config.products]
+  );
 
   // Carica lo stato salvato all'inizio
   useEffect(() => {
+    if (test.assignmentId && !assignedProducts?.length) {
+      setOrderError('Ordine campioni assegnato non disponibile. Contatta il Panel Leader.');
+      return;
+    }
+
     const savedState = localStorage.getItem(storageKey);
     if (savedState) {
       try {
         const parsed = JSON.parse(savedState);
         
         // Verifica che lo stato sia valido per questo test
-        if (parsed.testId === test.id && parsed.judgeName === judgeName) {
-          setProducts(parsed.products || []);
+        if (
+          parsed.testId === test.id
+          && parsed.judgeName === judgeName
+          && parsed.assignmentId === test.assignmentId
+        ) {
+          setProducts(assignedProducts || parsed.products || []);
           setCurrentProductIndex(parsed.currentProductIndex || 0);
           setResult(parsed.result || {});
           setSelectedOne(parsed.selectedOne || null);
@@ -172,7 +200,7 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
           setGeneralNotes(parsed.generalNotes || '');
           setProductNotes(parsed.productNotes || {});
           
-          prevTestIdRef.current = test.id;
+          prevTestIdRef.current = executionId;
           return;
         }
       } catch (e) {
@@ -181,13 +209,16 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
     }
     
     // Se non c'è stato salvato, inizializza normalmente
-    if (prevTestIdRef.current !== test.id) {
-        const initialProducts = test.config.randomizePresentation
+    if (prevTestIdRef.current !== executionId) {
+        const initialProducts = test.assignmentId
+          ? assignedProducts!
+          : test.config.randomizePresentation
             ? shuffleArray(test.config.products)
             : [...test.config.products];
+        setOrderError(null);
         setProducts(initialProducts);
         setCurrentProductIndex(0);
-        prevTestIdRef.current = test.id;
+        prevTestIdRef.current = executionId;
 
         // Se è TI, imposta il primo attributo come selezionato
         if (test.type === TestType.TIME_INTENSITY && test.config.attributes.length > 0) {
@@ -232,12 +263,13 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
             return baseResult;
         });
     }
-  }, [test.id, test.config.products, test.config.randomizePresentation, test.type, test.config.attributes, judgeName, storageKey]);
+  }, [test.id, test.assignmentId, test.sampleOrder, test.config.products, test.config.randomizePresentation, test.type, test.config.attributes, judgeName, storageKey, executionId, assignedProducts]);
 
   // Salva lo stato ad ogni cambiamento
   useEffect(() => {
     const stateToSave = {
       testId: test.id,
+      assignmentId: test.assignmentId,
       judgeName,
       products,
       currentProductIndex,
@@ -287,6 +319,7 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
     const handleBeforeUnload = () => {
       const stateToSave = {
         testId: test.id,
+        assignmentId: test.assignmentId,
         judgeName,
         products,
         currentProductIndex,
@@ -319,7 +352,7 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
   // Inizializza attributi da localStorage per Flash Profile
   useEffect(() => {
     if (test.type === TestType.FLASH_PROFILE && customAttributes.length === 0) {
-      const savedAttrs = localStorage.getItem(`flashProfile_${test.id}_${judgeName}_attributes`);
+      const savedAttrs = localStorage.getItem(`flashProfile_${executionId}_${judgeName}_attributes`);
       if (savedAttrs) {
         try {
           const parsed = JSON.parse(savedAttrs);
@@ -331,7 +364,7 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
         }
       }
     }
-  }, [test.id, test.type, judgeName, customAttributes.length]);
+  }, [test.id, test.assignmentId, test.type, judgeName, customAttributes.length, executionId]);
 
   useEffect(() => {
     return () => { 
@@ -441,9 +474,6 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
   };
 
   const finalizeTDSAndSubmit = () => {
-    // Pulisci lo stato salvato
-    localStorage.removeItem(storageKey);
-    
     if (test.type === TestType.TDS && currentProduct) {
       const logKey = currentProduct.code;
       const currentLogs = result.tdsLogs?.[logKey] || [];
@@ -460,7 +490,7 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
         const finalResult: JudgeResult = {
           ...updatedResult as JudgeResult,
           id: generateId(),
-          submittedAt: new Date().toISOString(),
+          submittedAt: '',
           triangleSelection: selectedOne || undefined,
           triangleResponse: test.type === TestType.TRIANGLE ? triangleResponse : undefined
         };
@@ -474,13 +504,10 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
   };
 
   const submitAll = () => {
-    // Pulisci lo stato salvato
-    localStorage.removeItem(storageKey);
-    
     const finalResult: JudgeResult = {
       ...result as JudgeResult,
       id: generateId(),
-      submittedAt: new Date().toISOString(),
+      submittedAt: '',
       triangleSelection: selectedOne || undefined,
       triangleResponse: test.type === TestType.TRIANGLE ? triangleResponse : undefined,
       pairedSelection: test.type === TestType.PAIRED_COMPARISON ? selectedOne || '' : undefined
@@ -805,7 +832,7 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
         const newAttrs = [...customAttributes, newAttribute.trim()];
         setCustomAttributes(newAttrs);
         saveCustomAttributesToResult(newAttrs);
-        localStorage.setItem(`flashProfile_${test.id}_${judgeName}_attributes`, JSON.stringify(newAttrs));
+        localStorage.setItem(`flashProfile_${executionId}_${judgeName}_attributes`, JSON.stringify(newAttrs));
         setNewAttribute('');
       }
     };
@@ -814,7 +841,7 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
       const newAttrs = customAttributes.filter(a => a !== attr);
       setCustomAttributes(newAttrs);
       saveCustomAttributesToResult(newAttrs);
-      localStorage.setItem(`flashProfile_${test.id}_${judgeName}_attributes`, JSON.stringify(newAttrs));
+      localStorage.setItem(`flashProfile_${executionId}_${judgeName}_attributes`, JSON.stringify(newAttrs));
       
       // Rimuovi anche tutte le valutazioni per questo attributo
       const newRatings = { ...result.qdaRatings };
@@ -1177,7 +1204,7 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
                   if (confirm("Vuoi resettare tutti gli attributi e le valutazioni?")) {
                     setCustomAttributes([]);
                     saveCustomAttributesToResult([]);
-                    localStorage.removeItem(`flashProfile_${test.id}_${judgeName}_attributes`);
+                    localStorage.removeItem(`flashProfile_${executionId}_${judgeName}_attributes`);
                     setResult(prev => ({ ...prev, qdaRatings: {} }));
                   }
                 }}
@@ -2372,11 +2399,10 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
                 const final = {
                   ...result as JudgeResult,
                   id: generateId(),
-                  submittedAt: new Date().toISOString(),
+                  submittedAt: '',
                   triangleSelection: selectedOne || '',
                   triangleResponse
                 };
-                localStorage.removeItem(storageKey); // Pulisci stato salvato
                 onComplete(final);
               }}
               className="flex-1 px-6 py-3 bg-indigo-600 text-white font-semibold rounded-xl hover:bg-indigo-700 transition-all shadow-lg"
@@ -2401,8 +2427,7 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
         ))}
       </div>
       <button disabled={!selectedOne} onClick={() => {
-          const final = { ...result as JudgeResult, id: generateId(), submittedAt: new Date().toISOString(), pairedSelection: selectedOne || '' };
-          localStorage.removeItem(storageKey); // Pulisci stato salvato
+          const final = { ...result as JudgeResult, id: generateId(), submittedAt: '', pairedSelection: selectedOne || '' };
           onComplete(final);
       }} className="mt-8 px-10 py-4 bg-slate-900 text-white font-bold rounded-2xl disabled:opacity-50 hover:bg-slate-800 shadow-xl transition-all"> Conferma Scelta </button>
     </div>
@@ -2437,6 +2462,15 @@ export const TestRunner: React.FC<TestRunnerProps> = ({ test, judgeName, userId,
         return <div className="text-center text-2xl font-bold text-slate-500">Tipo di test non supportato</div>;
     }
   };
+
+  if (orderError) {
+    return (
+      <div role="alert" className="min-h-screen flex flex-col items-center justify-center gap-6 p-8 text-center">
+        <p className="font-bold text-red-700">{orderError}</p>
+        <button onClick={onExit} className="rounded-xl bg-slate-800 px-5 py-3 font-bold text-white">Torna ai test</button>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-8">

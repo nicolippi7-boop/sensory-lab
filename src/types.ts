@@ -7,6 +7,7 @@ export interface AuthUser {
   email: string;
   created_at: string;
   last_sign_in_at?: string;
+  displayName?: string;
 }
 
 export interface Session {
@@ -19,13 +20,18 @@ export interface Session {
 export interface SessionContextType {
   user: AuthUser | null;
   session: Session | null;
+  role: UserRole | null;
+  roleLoading: boolean;
+  initializing: boolean;
   loading: boolean;
   error: string | null;
-  login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string) => Promise<void>;
+  login: (usernameOrEmail: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   isAuthenticated: () => boolean;
 }
+
+export type UserRole = 'panelist' | 'organizer';
+export type AssignmentStatus = 'invited' | 'active' | 'completed' | 'revoked';
 
 // ============================================================================
 // Sensory Test Types - Now includes userId for isolation
@@ -76,9 +82,8 @@ export interface TestConfig {
 }
 
 /**
- * SensoryTest now includes userId to ensure data isolation
- * CRITICAL DATA ISOLATION: Every query MUST filter by both id AND userId
- * Never fetch tests without verifying the userId matches the authenticated user
+ * Organizer-owned tests retain their owner ID; panelist access is scoped by
+ * the server-issued assignment ID and enforced by RLS.
  */
 export interface SensoryTest {
   id: string;
@@ -88,6 +93,9 @@ export interface SensoryTest {
   createdAt: string;
   status: 'active' | 'closed';
   config: TestConfig;
+  assignmentId?: string;
+  assignmentStatus?: AssignmentStatus;
+  sampleOrder?: Product[];
 }
 
 export interface TDSLogEntry {
@@ -121,6 +129,7 @@ export interface JudgeResult {
   testId: string;
   userId: string;  // CRITICAL: User who submitted this result
   testUserId: string;  // Test owner ID - validate access permission
+  assignmentId?: string;
   judgeName: string;
   submittedAt: string;
   triangleSelection?: string;
@@ -140,7 +149,7 @@ export interface JudgeResult {
   productNotes?: { [key: string]: string };
 }
 
-export type ViewState = 'LOGIN' | 'REGISTER' | 'HOME' | 'ADMIN_DASHBOARD' | 'CREATE_TEST' | 'TEST_RESULTS' | 'JUDGE_LOGIN' | 'JUDGE_RUNNER';
+export type ViewState = 'LOGIN' | 'HOME' | 'ADMIN_DASHBOARD' | 'CREATE_TEST' | 'TEST_RESULTS' | 'JUDGE_RUNNER';
 
 export type P2PMessage =
   | { type: 'SYNC_TESTS'; payload: SensoryTest[] }
